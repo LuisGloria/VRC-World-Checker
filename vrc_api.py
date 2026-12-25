@@ -1,15 +1,3 @@
-"""Thin client for the (unofficial, community-documented) VRChat API.
-
-Docs: https://vrchat.community/ (OpenAPI spec at https://github.com/vrchatapi/specification)
-
-Notes
------
-* VRChat does not offer a public, officially supported API. Be gentle:
-  identify yourself with a User-Agent, cache the session, avoid hammering it.
-* Most endpoints, including world lookup, need a logged-in session.
-* Your password is NEVER stored. Only the auth cookies are cached (file
-  permissions 0600 on Linux) so you don't have to log in + 2FA every launch.
-"""
 from __future__ import annotations
 
 import base64
@@ -29,8 +17,6 @@ USER_AGENT = "VRCWorldChecker/0.1 (World safety checker)" #This is to tell the A
 REQUEST_TIMEOUT_SECONDS = 15
 MAX_REQUEST_ATTEMPTS = 3
 HTTP_TOO_MANY_REQUESTS = 429
-
-# Cookies worth keeping between runs. "twoFactorAuth" lets later logins skip 2FA.
 PERSISTED_COOKIE_NAMES = ("auth", "twoFactorAuth")
 
 WORLD_ID_PATTERN = re.compile(
@@ -38,26 +24,21 @@ WORLD_ID_PATTERN = re.compile(
 )
 
 
-# ---- errors ------------------------------------------------------------------
+# errs
 class VRCError(Exception):
-    """Anything that went wrong talking to VRChat (message is user-presentable)."""
-
 
 class AuthRequired(VRCError):
-    """Not logged in, or the saved session expired."""
-
 
 class TwoFactorRequired(VRCError):
-    """Login needs a 2FA code. `methods` is e.g. ['totp', 'otp'] or ['emailOtp']."""
 
     def __init__(self, methods: list[str]):
         super().__init__("Two-factor authentication code required")
         self.methods = methods
 
 
-# ---- small helpers -----------------------------------------------------------
+# smol helpers
 def config_dir() -> Path:
-    """Per-user config folder that works on both Windows and Linux."""
+    #Per-user config folder, both win and linux
     if os.name == "nt":
         default_base = Path.home() / "AppData" / "Roaming"
         base_directory = Path(os.environ.get("APPDATA") or default_base)
@@ -71,7 +52,7 @@ def config_dir() -> Path:
 
 
 def extract_world_id(text: str) -> Optional[str]:
-    """Accepts a bare ID or any text/URL containing one (e.g. a vrchat.com/home/world/... link)."""
+    # Accepts the ID only or any text/URL containing one
     match = WORLD_ID_PATTERN.search(text or "")
     if match is None:
         return None
@@ -79,14 +60,14 @@ def extract_world_id(text: str) -> Optional[str]:
 
 
 def _build_basic_auth_header(username: str, password: str) -> str:
-    """VRChat wants URL-encoded credentials, joined with ':' and base64-encoded."""
+    # VRC wants URL-encoded credentials, joined with ':' and base64-encoded.
     credentials = f"{quote(username, safe='')}:{quote(password, safe='')}"
     encoded_credentials = base64.b64encode(credentials.encode()).decode()
     return f"Basic {encoded_credentials}"
 
 
 def _pick_two_factor_endpoint(methods: list[str], code: str) -> str:
-    """Choose the verification endpoint that matches how the user receives codes."""
+    # Choose the verification endpoint
     if "emailOtp" in methods:
         return "/auth/twofactorauth/emailotp/verify"
 
@@ -94,11 +75,11 @@ def _pick_two_factor_endpoint(methods: list[str], code: str) -> str:
     if "totp" in methods and looks_like_authenticator_code:
         return "/auth/twofactorauth/totp/verify"
 
-    return "/auth/twofactorauth/otp/verify"  # recovery code
+    return "/auth/twofactorauth/otp/verify"
 
 
 def _parse_json_body(response: requests.Response) -> dict:
-    """Return the JSON body as a dict. A top-level list is wrapped as {'_list': [...]}."""
+    #Return the JSON body as a dict.
     try:
         body = response.json()
     except ValueError:
@@ -108,7 +89,7 @@ def _parse_json_body(response: requests.Response) -> dict:
     return {"_list": body}
 
 
-# ---- client ------------------------------------------------------------------
+# client
 class VRChatClient:
     def __init__(self) -> None:
         self.http_session = requests.Session()
@@ -116,9 +97,9 @@ class VRChatClient:
         self.current_user: Optional[dict] = None
         self._session_file = config_dir() / "session.json"
 
-    # -- low-level requests --
+    # low-level requests
     def _send_request(self, method: str, path: str, **request_kwargs) -> requests.Response:
-        """Send a request, backing off and retrying when VRChat rate-limits us."""
+        # Send a request, backing off and retrying when VRChat rate-limits
         for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
             try:
                 response = self.http_session.request(
@@ -137,7 +118,7 @@ class VRChatClient:
 
         raise VRCError("VRChat is rate-limiting requests (HTTP 429). Wait a minute and retry.")
 
-    # -- session persistence --
+    # persistance
     def _save_session(self) -> None:
         cookies_to_keep = {
             cookie.name: cookie.value
@@ -146,12 +127,11 @@ class VRChatClient:
         }
         try:
             self._session_file.write_text(json.dumps(cookies_to_keep))
-            os.chmod(self._session_file, 0o600)  # effectively a no-op on Windows
+            os.chmod(self._session_file, 0o600)  #no-op on Windows
         except OSError:
-            pass  # not being able to cache the session is not fatal
+            pass
 
     def _load_saved_cookies(self) -> bool:
-        """Put cached cookies into the HTTP session. Returns False if there are none."""
         try:
             saved_cookies = json.loads(self._session_file.read_text())
         except (OSError, ValueError):
@@ -170,7 +150,6 @@ class VRChatClient:
             pass
 
     def resume(self) -> Optional[dict]:
-        """Try to reuse the cached cookies. Returns the user dict, or None if that didn't work."""
         if not self._load_saved_cookies():
             return None
 
@@ -185,7 +164,7 @@ class VRChatClient:
             return user
         return None
 
-    # -- authentication --
+    # auth
     def login(self, username: str, password: str) -> dict:
         auth_header = _build_basic_auth_header(username, password)
         response = self._send_request("GET", "/auth/user", headers={"Authorization": auth_header})
@@ -213,7 +192,6 @@ class VRChatClient:
         if not was_verified:
             raise VRCError("That 2FA code was not accepted.")
 
-        # Confirm the session now works before we report success.
         response = self._send_request("GET", "/auth/user")
         user = _parse_json_body(response)
         if response.status_code != 200 or not user.get("id"):
@@ -223,7 +201,7 @@ class VRChatClient:
         self._save_session()
         return user
 
-    # -- data --
+    #data
     def get_world(self, world_id: str) -> dict:
         response = self._send_request("GET", f"/worlds/{world_id}")
 
@@ -236,7 +214,6 @@ class VRChatClient:
         return _parse_json_body(response)
 
     def get_author_worlds(self, author_id: str, limit: int = 100) -> list[dict]:
-        """Other public worlds by the same author. Best effort: returns [] on any failure."""
         search_params = {
             "userId": author_id,
             "n": limit,

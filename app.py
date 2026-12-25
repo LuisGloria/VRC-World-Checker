@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import analyzer
+from ai_disclosure import SEVERITY_INFO, SEVERITY_NOTICE, SEVERITY_WARNING, build_banner
 from analyzer import CAUTION, DANGER, SAFE
 from charts import build_figure
 from vrc_api import TwoFactorRequired, VRChatClient, VRCError, config_dir, extract_world_id
@@ -20,6 +21,13 @@ COLOR_MUTED_TEXT = "#898781"
 COLOR_GOOD_TEXT = "#0c7a0c"
 COLOR_ERROR_TEXT = "#d03b3b"
 VERDICT_COLORS = {SAFE: COLOR_GOOD_TEXT, CAUTION: "#b06a00", DANGER: COLOR_ERROR_TEXT}
+
+# (background, text) for the AI disclosure banner
+BANNER_COLORS = {
+    SEVERITY_WARNING: ("#d03b3b", "#ffffff"),
+    SEVERITY_NOTICE: ("#fab219", "#0b0b0b"),
+    SEVERITY_INFO: ("#e1e0d9", "#0b0b0b"),
+}
 
 
 class App:
@@ -95,9 +103,37 @@ class App:
             font=("TkDefaultFont", 16, "bold"), fg=COLOR_NEUTRAL_TEXT, anchor="w")
         self.verdict_label.pack(fill="x", pady=(0, 6))
 
+        # AI disclosure banner, only packed when a report has something to flag
+        self.ai_banner = tk.Frame(left_panel)
+        self.ai_banner_headline = tk.Label(
+            self.ai_banner, font=("TkDefaultFont", 13, "bold"), anchor="w", justify="left", padx=10, pady=4)
+        self.ai_banner_headline.pack(fill="x")
+        self.ai_banner_detail = tk.Label(
+            self.ai_banner, font=("TkDefaultFont", 10), anchor="w", justify="left", padx=10, pady=4)
+        self.ai_banner_detail.pack(fill="x")
+        left_panel.bind("<Configure>", lambda event: self._wrap_ai_banner(event.width))
+
         self.report_text = scrolledtext.ScrolledText(left_panel, wrap="word", font=("TkFixedFont", 10))
         self.report_text.pack(fill="both", expand=True)
         self.report_text.configure(state="disabled")
+
+    def _wrap_ai_banner(self, panel_width: int) -> None:
+        wrap_length = max(200, panel_width - 40)
+        self.ai_banner_headline.configure(wraplength=wrap_length)
+        self.ai_banner_detail.configure(wraplength=wrap_length)
+
+    def _show_ai_banner(self, report) -> None:
+        banner = build_banner(report.ai_disclosure) if report else None
+        if banner is None:
+            self.ai_banner.pack_forget()
+            return
+
+        background, foreground = BANNER_COLORS[banner.severity]
+        for widget in (self.ai_banner, self.ai_banner_headline, self.ai_banner_detail):
+            widget.configure(bg=background)
+        self.ai_banner_headline.configure(text=banner.headline, fg=foreground)
+        self.ai_banner_detail.configure(text=banner.detail, fg=foreground)
+        self.ai_banner.pack(fill="x", pady=(0, 6), before=self.report_text)
 
     def _show_report_text(self, content: str) -> None:
         self.report_text.configure(state="normal")
@@ -176,6 +212,7 @@ class App:
 
         self.analyze_button.configure(state="disabled")
         self.verdict_label.configure(text="Analyzing...", fg=COLOR_NEUTRAL_TEXT)
+        self._show_ai_banner(None)  # don't leave the previous world's banner up
 
         blocklist = analyzer.load_blocklist(self.blocklist_path)
         self.run_in_background(
@@ -194,6 +231,7 @@ class App:
         self.verdict_label.configure(
             text=f"{report.verdict}  ({report.score}/100)", fg=VERDICT_COLORS[report.verdict])
         self._show_report_text(analyzer.render_text(report))
+        self._show_ai_banner(report)
         self.blocklist_button.configure(state="normal")
         self.export_button.configure(state="normal")
         self._show_charts(report)

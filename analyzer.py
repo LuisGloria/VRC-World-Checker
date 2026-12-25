@@ -7,6 +7,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from ai_disclosure import (
+    AIDisclosure,
+    LEVEL_EXTENSIVE,
+    LEVEL_NONE_CLAIMED,
+    LEVEL_NOT_PROVIDED,
+    LEVEL_PARTIAL,
+    LEVEL_UNCLEAR,
+    build_banner,
+    classify_disclosure,
+    describe_disclosure,
+)
+
 VERDICT_SAFE = "Possibly safe"
 VERDICT_CAUTION = "Hmmmmm...."
 VERDICT_DANGER = "Don't ffs!"
@@ -36,6 +48,9 @@ WEIGHTS = {
     "empty_description": 5,
     "shouty_name": 5,
     "approved_tag": -15,
+    "ai_partial": 3,            # author says AI helped with some stuff
+    "ai_extensive": 8,          # author says most/all of the world is AI (bruh)
+                                # AI use is NOT the same thing as ripping, it's only a weak "low effort" hint, so these stay small
 }
 
 NEW_WORLD_DAYS = 14
@@ -56,7 +71,7 @@ LOW_CONFIDENCE_MAX_VISITS = 100
 # Note to the next developer:
 # If you're feeling like writing regex and suffering with more of the wording, make sure to increment the following counter.
 
-# timesIHadToRewriteThis: 13
+# timesIHadToRewriteThis: 14
 STRONG_KEYWORD_PATTERNS = [
     r"\bfree\s+(?:public\s+)?(?:avatars?|avis?|avies)\b",
     r"\bpublic\s+(?:avatars?|avis?)\b",
@@ -97,6 +112,7 @@ class Report:
     stats: dict = field(default_factory=dict)
     author_worlds: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    ai_disclosure: AIDisclosure = field(default_factory=lambda: classify_disclosure(None))
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -292,6 +308,35 @@ def _platform_trust_signals(world: dict) -> list[Signal]:
     return []
 
 
+def _ai_disclosure_signals(disclosure: AIDisclosure) -> list[Signal]:
+    # only AI use the author *admits to* counts. No disclosure / "no AI" / unclear text never moves the score.
+    if disclosure.level == LEVEL_EXTENSIVE:
+        weight_key, label = "ai_extensive", "AI-made world (per author)"
+    elif disclosure.level == LEVEL_PARTIAL:
+        weight_key, label = "ai_partial", "Partial AI use (per author)"
+    else:
+        return []
+
+    if WEIGHTS[weight_key] == 0:
+        return []  # weight set to 0: banner stays, score untouched
+
+    touched = f" ({', '.join(disclosure.categories)})" if disclosure.categories else ""
+    return [_make_signal(weight_key, label, f"The author discloses AI use{touched}.")]
+
+
+def _ai_disclosure_notes(disclosure: AIDisclosure) -> list[str]:
+    # the things worth saying that aren't a score change
+    if not disclosure.field_present:
+        return ["VRChat's response had no aiDisclosure field, so the AI check was skipped."]
+    if disclosure.level == LEVEL_NOT_PROVIDED:
+        return ["No AI disclosure given. That does not mean no AI was used."]
+    if disclosure.level == LEVEL_NONE_CLAIMED:
+        return ["The author says no AI was used. That's self-reported and unverified, so it doesn't lower the score."]
+    if disclosure.level == LEVEL_UNCLEAR:
+        return ["The AI disclosure text couldn't be classified, read it in the AI section."]
+    return []
+
+
 # stats and scording
 def _verdict_for_score(score: int) -> str:
     if score >= THRESHOLDS["danger_min"]:
@@ -348,7 +393,7 @@ def _summarize_author_worlds(author_worlds: list[dict]) -> list[dict]:
     ]
 
 
-# ---- main entry point ----------------------------------------------------------------------
+# analyze damnit!
 def analyze(world: dict, author_worlds: Optional[list[dict]] = None,
             blocklist: Optional[dict] = None, now: Optional[datetime] = None) -> Report:
     """Score one world. `author_worlds` and `blocklist` are optional extra context."""
@@ -365,6 +410,7 @@ def analyze(world: dict, author_worlds: Optional[list[dict]] = None,
     age_days = _days_between(_parse_timestamp(world.get("created_at")), now)
     days_since_update = _days_between(_parse_timestamp(world.get("updated_at")), now)
     strong_matches, weak_matches = find_keyword_matches(world)
+    ai_disclosure = classify_disclosure(world.get("aiDisclosure"), field_present="aiDisclosure" in world)
 
     signals: list[Signal] = []
     signals += _blocklist_signals(world_id, author_id, blocklist)
@@ -374,7 +420,9 @@ def analyze(world: dict, author_worlds: Optional[list[dict]] = None,
     signals += _engagement_signals(visit_count, favorite_count, favorite_ratio)
     signals += _presentation_signals(world)
     signals += _platform_trust_signals(world)
+    signals += _ai_disclosure_signals(ai_disclosure)
 
+    notes += _ai_disclosure_notes(ai_disclosure)
     if not author_worlds:
         notes.append("Author's other worlds could not be loaded; author checks were skipped.")
     release_status = world.get("releaseStatus")
@@ -400,20 +448,39 @@ def analyze(world: dict, author_worlds: Optional[list[dict]] = None,
         stats=_build_stats(world, favorite_ratio, age_days, days_since_update),
         author_worlds=_summarize_author_worlds(author_worlds),
         notes=notes,
+        ai_disclosure=ai_disclosure,
     )
 
 
-# ---- text rendering ----------------------------------------------------------------------------
+# text stuff
 def _format_header(report: Report) -> list[str]:
-    return [
+    lines = [
         report.name,
         f"by {report.author_name} ({report.author_id})",
         f"World ID: {report.world_id}",
         "",
+    ]
+
+    banner = build_banner(report.ai_disclosure)
+    if banner:
+        lines += [f"!! {banner.headline} !!", ""]
+
+    lines += [
         f"VERDICT: {report.verdict}",
         f"Risk score: {report.score}/100   Confidence: {report.confidence}",
         "",
     ]
+    return lines
+
+
+def _format_ai_disclosure(report: Report) -> list[str]:
+    disclosure = report.ai_disclosure
+    lines = ["-- AI disclosure --", describe_disclosure(disclosure)]
+    if disclosure.text:
+        lines.append(f'Author says: "{disclosure.text}"')
+        lines.append("(self-reported, VRChat does not verify it)")
+    lines.append("")
+    return lines
 
 
 def _format_metadata(report: Report) -> list[str]:
@@ -452,7 +519,10 @@ def _format_notes(report: Report) -> list[str]:
 
 
 def render_text(report: Report) -> str:
-    lines = _format_header(report) + _format_metadata(report) + _format_signals(report) + _format_notes(report)
+    lines = (
+        _format_header(report) + _format_metadata(report) + _format_ai_disclosure(report)
+        + _format_signals(report) + _format_notes(report)
+    )
     lines += ["", "Assumption only! VRChat's API has no reviews or report data. Use your judgment! This tools is to be used as a tip."]
     return "\n".join(lines)
 

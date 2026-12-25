@@ -41,6 +41,15 @@ Log in with your VRChat account (2FA supported). The password is never stored! O
 Loggin in is not required! Its used for things like the block list, if you are sus abt this then you can inspect the source (or torture another dev to read it and translate for you lol, you'll want to look for vrc_api.py!)
 
 
+# AI disclosure
+VRChat worlds now have an `aiDisclosure` field, the author's own words (max 512 chars) about how AI was used in the world.
+VWC reads it and shows a banner!
+
+BUT!
+- It is **self-reported and VRChat doesn't verify it**.
+- AI use is **not** the same as avatar ripping. It's only a weak "low effort" hint.
+- The author's *other* worlds can't be checked for this, VRChat's search results don't include the field and fetching each one would kill the API lol.
+
 # LIMITATIONS!!!
 VRChat's API has **no reviews, no report counts, and no "this world has rippers" flag (but it should smh...)**.
 It only gives metadata. So the verdict is an **estimated assumption** built from the:
