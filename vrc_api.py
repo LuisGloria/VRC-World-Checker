@@ -26,10 +26,11 @@ WORLD_ID_PATTERN = re.compile(
 
 # errs
 class VRCError(Exception):
-
+    """...I shouldn't have deleted this comment"""
 class AuthRequired(VRCError):
-
+    """...I shouldn't have deleted this comment"""
 class TwoFactorRequired(VRCError):
+    """...I shouldn't have deleted this comment"""
 
     def __init__(self, methods: list[str]):
         super().__init__("Two-factor authentication code required")
